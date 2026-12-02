@@ -102,12 +102,8 @@ internal sealed class TrayContext : ApplicationContext
         ShutdownToIdle();
         if (wasActive)
         {
-            if (!Native.SwitchToPhysical())
-            {
-                Native.ScreenOn();
-                Log("拓扑切回物理屏失败，已回退 SC_MONITORPOWER 点亮");
-            }
-            Log($"恢复（{reason}）");
+            var ok = Native.SwitchToPhysical();
+            Log(ok ? $"恢复（{reason}）" : $"恢复失败（{reason}）：切回物理屏失败");
         }
 
         UpdateTray();
@@ -162,20 +158,19 @@ internal sealed class TrayContext : ApplicationContext
     {
         if (_mode != Mode.Off) ShutdownToIdle();
 
-        _mode = mode;
-
-        // 首选：把桌面切到虚拟屏 → 物理屏没信号（真黑）
-        var switched = Native.SwitchToVirtual();
-        if (!switched)
+        // 切到虚拟屏 → 物理屏没信号（真黑），只有 Alt+2 能切回来
+        if (!Native.SwitchToVirtual())
         {
-            // 虚拟屏不可用时兜底：省电关屏（可能被唤醒）
-            Native.ScreenOff();
-            Log("拓扑切换失败（虚拟屏未启用？），已回退 SC_MONITORPOWER 关屏");
+            Log($"关屏失败（{reason}）：虚拟屏未启用，请先运行「启用虚拟屏.bat」");
+            UpdateTray();
+            _form?.Invoke(new Action(() => _form?.Refresh()));
+            return;
         }
 
+        _mode = mode;
         _mutedByUs = _muteOnLock && AudioMute.SetMute(true);
 
-        Log($"{ModeName(mode)} 开始（{reason}）拓扑切换={switched} 静音={_mutedByUs}");
+        Log($"关屏 开始（{reason}）静音={_mutedByUs}");
         UpdateTray();
         _form?.Invoke(new Action(() => _form?.Refresh()));
     }
