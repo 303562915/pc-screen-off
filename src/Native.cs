@@ -5,7 +5,26 @@ namespace ScreenOff;
 
 internal static class Native
 {
-    // ---- 关屏 / 点亮 ----
+    // ---- 显示拓扑切换（真关屏：切到虚拟屏，物理屏没信号，谁都点不亮） ----
+    private const uint SDC_TOPOLOGY_INTERNAL = 0x00000001;
+    private const uint SDC_TOPOLOGY_EXTERNAL = 0x00000008;
+    private const uint SDC_APPLY = 0x00000080;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int SetDisplayConfig(
+        uint numPathArrayElements, IntPtr pathArray,
+        uint numModeArrayElements, IntPtr modeArray,
+        uint flags);
+
+    /// <summary>切到「只显示虚拟/外接屏」→ 物理屏没信号（真黑）。成功返回 true。</summary>
+    public static bool SwitchToVirtual()
+        => SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_TOPOLOGY_EXTERNAL | SDC_APPLY) == 0;
+
+    /// <summary>切回「只显示物理/内置屏」→ 恢复。成功返回 true。</summary>
+    public static bool SwitchToPhysical()
+        => SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, SDC_TOPOLOGY_INTERNAL | SDC_APPLY) == 0;
+
+    // ---- 兜底：SC_MONITORPOWER 省电关屏（会被唤醒，仅在虚拟屏不可用时兜底） ----
     private const uint WM_SYSCOMMAND = 0x0112;
     private const int SC_MONITORPOWER = 0xF170;
     private static readonly IntPtr HWND_BROADCAST = new(0xffff);
@@ -49,7 +68,7 @@ internal static class Native
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool DestroyIcon(IntPtr hIcon);
 
-    // ---- 空闲/输入 ----
+    // ---- 空闲/输入（保留） ----
     [StructLayout(LayoutKind.Sequential)]
     public struct LASTINPUTINFO
     {

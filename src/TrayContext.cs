@@ -7,8 +7,8 @@ using Timer = System.Windows.Forms.Timer;
 namespace ScreenOff;
 
 /// <summary>
-/// 常驻主体：托盘 + 主窗口 + 全局热键 + 灭屏调度。
-/// Alt+3 关屏（不拦鼠标，同时静音）/ Alt+2 解锁。
+/// 常驻主体：托盘 + 主窗口 + 全局热键。
+/// Alt+3 关屏（切到虚拟屏，物理屏没信号，同时静音）/ Alt+2 解锁（切回物理屏）。
 /// </summary>
 internal sealed class TrayContext : ApplicationContext
 {
@@ -22,15 +22,13 @@ internal sealed class TrayContext : ApplicationContext
     {
         public readonly bool Running;
         public readonly string StateText;
-        public readonly int Sent;
         public readonly bool MutedByUs;
         public readonly bool Hotkeys;
 
-        public StatusSnapshot(bool running, string stateText, int sent, bool mutedByUs, bool hotkeys)
+        public StatusSnapshot(bool running, string stateText, bool mutedByUs, bool hotkeys)
         {
             Running = running;
             StateText = stateText;
-            Sent = sent;
             MutedByUs = mutedByUs;
             Hotkeys = hotkeys;
         }
@@ -41,9 +39,6 @@ internal sealed class TrayContext : ApplicationContext
     private readonly HotkeyWindow _hotkeys;
 
     private Mode _mode = Mode.Off;
-    private long _lastOff = -1;
-    private long _lastMuteCheck;
-    private int _sent;
     private bool _mutedByUs;
     private bool _disposed;
     private bool _muteOnLock = true;
@@ -64,8 +59,9 @@ internal sealed class TrayContext : ApplicationContext
 
         _hotkeys = new HotkeyWindow(this);
 
-        _timer = new Timer { Interval = 100 };
-        _timer.Tick += (_, _) => Tick();
+        // 每 5 秒复查静音：被手动取消就重新静音
+        _timer = new Timer { Interval = 5000 };
+        _timer.Tick += (_, _) => RecheckMute();
         _timer.Start();
 
         Log($"启动 pid={Environment.ProcessId} 热键={(_hotkeys.Registered ? "已注册" : "注册失败")}");
@@ -91,10 +87,9 @@ internal sealed class TrayContext : ApplicationContext
         _mode != Mode.Off,
         _mode switch
         {
-            Mode.On => "关屏中 · 屏幕保持关闭",
+            Mode.On => "关屏中 · 物理屏无信号",
             _ => "未启用"
         },
-        _sent,
         _mutedByUs,
         _hotkeys.Registered);
 
@@ -103,13 +98,16 @@ internal sealed class TrayContext : ApplicationContext
     public void RestoreAll(string reason)
     {
         var wasActive = _mode != Mode.Off || _mutedByUs;
-        var modeName = ModeName(_mode);
 
         ShutdownToIdle();
         if (wasActive)
         {
-            Native.ScreenOn();
-            Log($"恢复（{reason}）原模式={modeName} 灭屏发送={_sent}");
+            if (!Native.SwitchToPhysical())
+            {
+                Native.ScreenOn();
+                Log("拓扑切回物理屏失败，已回退 SC_MONITORPOWER 点亮");
+            }
+            Log($"恢复（{reason}）");
         }
 
         UpdateTray();
@@ -166,14 +164,18 @@ internal sealed class TrayContext : ApplicationContext
 
         _mode = mode;
 
+        // 首选：把桌面切到虚拟屏 → 物理屏没信号（真黑）
+        var switched = Native.SwitchToVirtual();
+        if (!switched)
+        {
+            // 虚拟屏不可用时兜底：省电关屏（可能被唤醒）
+            Native.ScreenOff();
+            Log("拓扑切换失败（虚拟屏未启用？），已回退 SC_MONITORPOWER 关屏");
+        }
+
         _mutedByUs = _muteOnLock && AudioMute.SetMute(true);
-        _sent = 0;
-        _lastOff = Environment.TickCount64;
-        _lastMuteCheck = _lastOff;
 
-        Native.ScreenOff();
-
-        Log($"{ModeName(mode)} 开始（{reason}）静音={_mutedByUs}");
+        Log($"{ModeName(mode)} 开始（{reason}）拓扑切换={switched} 静音={_mutedByUs}");
         UpdateTray();
         _form?.Invoke(new Action(() => _form?.Refresh()));
     }
@@ -189,43 +191,14 @@ internal sealed class TrayContext : ApplicationContext
         _mode = Mode.Off;
     }
 
-    private void Tick()
+    private void RecheckMute()
     {
-        if (_mode == Mode.Off) return;
-
-        var now = Environment.TickCount64;
-
-        // 静默关屏：检测到输入后，等输入停了(600ms)才补灭屏，避免「亮-灭-亮-灭」频闪
-        var curTick = unchecked((uint)Environment.TickCount);
-        var input = Native.LastInputTick();
-        var idleMs = curTick - input;
-        var sinceOff = now - _lastOff;
-
-        if (idleMs >= (uint)IdleBeforeOffMs && sinceOff >= MinGapMs)
+        if (_mutedByUs && !AudioMute.IsMuted())
         {
-            Native.ScreenOff();
-            _lastOff = Environment.TickCount64;
-            _sent++;
-            if (_sent <= 5 || _sent % 60 == 0)
-                Log($"补灭屏 第 {_sent} 次（空闲 {idleMs}ms）");
-        }
-
-        if (now - _lastMuteCheck >= 5000)
-        {
-            _lastMuteCheck = now;
-            if (_mutedByUs && !AudioMute.IsMuted())
-            {
-                AudioMute.SetMute(true);
-                Log("静音被解除，已重新静音");
-            }
+            AudioMute.SetMute(true);
+            Log("静音被解除，已重新静音");
         }
     }
-
-    /// <summary>停止操作多久之后才补灭屏（毫秒）。0.6 秒后补，几乎感觉不到延迟。</summary>
-    private const int IdleBeforeOffMs = 600;
-
-    /// <summary>两次灭屏指令之间至少间隔多久（毫秒），防止频闪。</summary>
-    private const int MinGapMs = 5000;
 
     private ContextMenuStrip BuildMenu()
     {
@@ -354,7 +327,7 @@ internal sealed class TrayContext : ApplicationContext
             try { _timer?.Stop(); } catch { }
             try { _hotkeys?.Dispose(); } catch { }
             try { AudioMute.SetMute(false); } catch { }
-            try { Native.ScreenOn(); } catch { }
+            try { Native.SwitchToPhysical(); } catch { }
             try { if (_form != null && !_form.IsDisposed) _form.Dispose(); } catch { }
             if (_tray != null)
             {
