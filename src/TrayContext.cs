@@ -8,7 +8,7 @@ namespace ScreenOff;
 
 /// <summary>
 /// 常驻主体：托盘 + 主窗口 + 全局热键 + 灭屏调度。
-/// Alt+0 打开界面 / Alt+1 静默 / Alt+2 锁鼠标 / Alt+3 恢复。
+/// Alt+1 静默 / Alt+2 全锁定 / Alt+3 退出；锁定状态下按 Win 键解锁。
 /// </summary>
 internal sealed class TrayContext : ApplicationContext
 {
@@ -68,7 +68,7 @@ internal sealed class TrayContext : ApplicationContext
         _hotkeys = new HotkeyWindow(this);
 
         // 钩子跑在别的线程；ApplicationContext 本身不是控件，用托盘图标所在 UI 线程 marshal
-        _inputLock.AltThreePressed += () => _tray?.ContextMenuStrip?.BeginInvoke((Action)(() => RestoreAll("Alt+3（锁定中）")));
+        _inputLock.WinPressed += () => _tray?.ContextMenuStrip?.BeginInvoke((Action)(() => RestoreAll("Win（锁定中）")));
 
         _timer = new Timer { Interval = 100 };
         _timer.Tick += (_, _) => Tick();
@@ -98,7 +98,7 @@ internal sealed class TrayContext : ApplicationContext
         _mode switch
         {
             Mode.Normal => "静默中 · 屏幕保持关闭",
-            Mode.LockMouse => "全锁定中 · 屏幕关闭，只有 Alt+3 能解开",
+            Mode.LockMouse => "全锁定中 · 屏幕关闭，按 Win 解开",
             _ => "未启用"
         },
         _sent,
@@ -158,17 +158,14 @@ internal sealed class TrayContext : ApplicationContext
     {
         switch (id)
         {
-            case HotkeyWindow.HkShowUi:
-                ShowWindow();
-                break;
             case HotkeyWindow.HkNormal:
                 Start(Mode.Normal, "Alt+1");
                 break;
             case HotkeyWindow.HkLockMouse:
                 Start(Mode.LockMouse, "Alt+2");
                 break;
-            case HotkeyWindow.HkRestore:
-                RestoreAll("Alt+3");
+            case HotkeyWindow.HkExit:
+                ExitAll("Alt+3");
                 break;
         }
     }
@@ -276,13 +273,13 @@ internal sealed class TrayContext : ApplicationContext
     private ContextMenuStrip BuildMenu()
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add("打开界面（Alt+0）", null, (_, _) => ShowWindow());
+        menu.Items.Add("打开界面", null, (_, _) => ShowWindow());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("① 静默模式（Alt+1）", null, (_, _) => Start(Mode.Normal, "托盘"));
-        menu.Items.Add("② 全锁定模式（Alt+2，只有 Alt+3 能解）", null, (_, _) => Start(Mode.LockMouse, "托盘"));
-        menu.Items.Add("③ 恢复屏幕（Alt+3）", null, (_, _) => RestoreAll("托盘"));
+        menu.Items.Add("② 全锁定模式（Alt+2，按 Win 解开）", null, (_, _) => Start(Mode.LockMouse, "托盘"));
+        menu.Items.Add("③ 恢复屏幕", null, (_, _) => RestoreAll("托盘"));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出", null, (_, _) => ExitAll());
+        menu.Items.Add("退出（Alt+3）", null, (_, _) => ExitAll("托盘"));
         return menu;
     }
 
@@ -291,16 +288,16 @@ internal sealed class TrayContext : ApplicationContext
         var state = _mode switch
         {
             Mode.Normal => "静默中",
-            Mode.LockMouse => "全锁定中（Alt+3 解除）",
+            Mode.LockMouse => "全锁定中（Win 解除）",
             _ => "未启用"
         };
 
         _tray.Text = $"关屏 · {state}（双击打开界面）";
     }
 
-    private void ExitAll()
+    private void ExitAll(string reason)
     {
-        RestoreAll("退出");
+        RestoreAll(reason);
         _timer.Stop();
         _tray.Visible = false;
         Log("退出");

@@ -8,7 +8,7 @@ namespace ScreenOff;
 /// 输入锁。锁鼠标模式用：
 ///   - 物理鼠标 / 触摸板的事件全部吞掉，系统收不到 → 动鼠标不点亮屏幕
 ///   - 物理键盘的按键也全部吞掉 → 按键盘也不点亮屏幕
-///   - 唯一例外：按下 Alt+3 时放行这一组按键并通知外部退出（否则就解不开了）
+///   - 唯一例外：单独按下 Win 键时通知外部解锁（否则就解不开了）
 /// 程序自己注入的键鼠事件（LLMHF_INJECTED / LLKHF_INJECTED）一律放行，
 /// 这样界面上的按钮和恢复动作还能正常工作。
 /// </summary>
@@ -65,8 +65,8 @@ internal sealed class InputLock : IDisposable
     private const uint LLKHF_INJECTED = 0x00000010;
     private const uint LLKHF_LOWER_IL_INJECTED = 0x00000002;
 
-    private const uint VK_MENU = 0x12;
-    private const uint VK_3 = 0x33;
+    private const uint VK_LWIN = 0x5B;
+    private const uint VK_RWIN = 0x5C;
 
     private static HookProc _mouseProc;
     private static HookProc _kbProc;
@@ -76,14 +76,13 @@ internal sealed class InputLock : IDisposable
 
     private static volatile bool _active;
     private static volatile bool _swallowKeyboard;
-    private static bool _altDown;
     private static int _swallowedMouse;
     private static int _swallowedKey;
 
-    /// <summary>识别到 Alt+3 时触发（在钩子线程上）。</summary>
-    public event Action AltThreePressed;
+    /// <summary>识别到单独按下 Win 键时触发（在钩子线程上）。</summary>
+    public event Action WinPressed;
 
-    private void FireAltThree() => AltThreePressed?.Invoke();
+    private void FireWin() => WinPressed?.Invoke();
 
     public bool Active => _active;
     public int SwallowedMouse => _swallowedMouse;
@@ -99,7 +98,6 @@ internal sealed class InputLock : IDisposable
         _swallowKeyboard = swallowKeyboard;
         _swallowedMouse = 0;
         _swallowedKey = 0;
-        _altDown = false;
 
         var mod = GetModuleHandle(null);
         _mouseProc = MouseCallback;
@@ -160,18 +158,11 @@ internal sealed class InputLock : IDisposable
 
                 if (_active && !injected)
                 {
-                    // 维护 Alt 状态：系统吞掉按键后 GetAsyncKeyState 也不一定准，自己记
-                    if (info.vkCode == VK_MENU)
+                    // 唯一出口：单独按下 Win 键（左/右）
+                    if (isDown && (info.vkCode == VK_LWIN || info.vkCode == VK_RWIN))
                     {
-                        _altDown = isDown;
-                    }
-
-                    // 唯一出口：Alt + 3
-                    if (isDown && info.vkCode == VK_3 && _altDown)
-                    {
-                        _altDown = false;
-                        ((InputLock)_owner)?.FireAltThree();
-                        return CallNextHookEx(_kbHook, nCode, wParam, lParam);   // 这一组放行
+                        ((InputLock)_owner)?.FireWin();
+                        return new IntPtr(1);   // 吞掉 Win，防止打开开始菜单 + 防唤醒
                     }
 
                     _swallowedKey++;

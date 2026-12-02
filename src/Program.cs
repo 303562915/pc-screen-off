@@ -16,7 +16,7 @@ internal static class Program
         if (!isFirst)
         {
             MessageBox.Show(
-                "关屏已经在运行了，看右下角托盘图标（Alt+0 可以把界面叫出来）。",
+                "关屏已经在运行了，看右下角托盘图标（双击图标可以把界面叫出来）。",
                 "关屏",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
