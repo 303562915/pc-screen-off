@@ -8,15 +8,14 @@ namespace ScreenOff;
 
 /// <summary>
 /// 常驻主体：托盘 + 主窗口 + 全局热键 + 灭屏调度。
-/// Alt+1 静默 / Alt+2 全锁定 / Alt+3 退出；锁定状态下按 Win 键解锁。
+/// Alt+3 关屏（不拦鼠标，同时静音）/ Alt+2 解锁。
 /// </summary>
 internal sealed class TrayContext : ApplicationContext
 {
     private enum Mode
     {
         Off,
-        Normal,
-        LockMouse
+        On
     }
 
     internal readonly struct StatusSnapshot
@@ -39,11 +38,9 @@ internal sealed class TrayContext : ApplicationContext
 
     private readonly NotifyIcon _tray;
     private readonly Timer _timer;
-    private readonly InputLock _inputLock = new();
     private readonly HotkeyWindow _hotkeys;
 
     private Mode _mode = Mode.Off;
-    private uint _lastInput;
     private long _lastOff = -1;
     private long _lastMuteCheck;
     private int _sent;
@@ -66,9 +63,6 @@ internal sealed class TrayContext : ApplicationContext
         _tray.DoubleClick += (_, _) => ShowWindow();
 
         _hotkeys = new HotkeyWindow(this);
-
-        // 钩子跑在别的线程；ApplicationContext 本身不是控件，用托盘图标所在 UI 线程 marshal
-        _inputLock.WinPressed += () => _tray?.ContextMenuStrip?.BeginInvoke((Action)(() => RestoreAll("Win（锁定中）")));
 
         _timer = new Timer { Interval = 100 };
         _timer.Tick += (_, _) => Tick();
@@ -97,17 +91,14 @@ internal sealed class TrayContext : ApplicationContext
         _mode != Mode.Off,
         _mode switch
         {
-            Mode.Normal => "静默中 · 屏幕保持关闭",
-            Mode.LockMouse => "全锁定中 · 屏幕关闭，按 Win 解开",
+            Mode.On => "关屏中 · 屏幕保持关闭",
             _ => "未启用"
         },
         _sent,
         _mutedByUs,
         _hotkeys.Registered);
 
-    public void StartNormal(string reason) => Start(Mode.Normal, reason);
-
-    public void StartLockMouse(string reason) => Start(Mode.LockMouse, reason);
+    public void StartOff(string reason) => Start(Mode.On, reason);
 
     public void RestoreAll(string reason)
     {
@@ -158,14 +149,11 @@ internal sealed class TrayContext : ApplicationContext
     {
         switch (id)
         {
-            case HotkeyWindow.HkNormal:
-                Start(Mode.Normal, "Alt+1");
+            case HotkeyWindow.HkOff:
+                Start(Mode.On, "Alt+3");
                 break;
-            case HotkeyWindow.HkLockMouse:
-                Start(Mode.LockMouse, "Alt+2");
-                break;
-            case HotkeyWindow.HkExit:
-                ExitAll("Alt+3");
+            case HotkeyWindow.HkRestore:
+                RestoreAll("Alt+2");
                 break;
         }
     }
@@ -178,26 +166,20 @@ internal sealed class TrayContext : ApplicationContext
 
         _mode = mode;
 
-        _inputLock.Stop();
-        if (mode == Mode.LockMouse) _inputLock.Install(true);
-
         _mutedByUs = _muteOnLock && AudioMute.SetMute(true);
-        _lastInput = Native.LastInputTick();
         _sent = 0;
-        _lockMouseGapMs = 1500;
         _lastOff = Environment.TickCount64;
         _lastMuteCheck = _lastOff;
 
         Native.ScreenOff();
 
-        Log($"{ModeName(mode)} 开始（{reason}）静音={_mutedByUs} 输入锁={_inputLock.Active}");
+        Log($"{ModeName(mode)} 开始（{reason}）静音={_mutedByUs}");
         UpdateTray();
         _form?.Invoke(new Action(() => _form?.Refresh()));
     }
 
     private void ShutdownToIdle()
     {
-        _inputLock.Stop();
         if (_mutedByUs)
         {
             AudioMute.SetMute(false);
@@ -213,41 +195,19 @@ internal sealed class TrayContext : ApplicationContext
 
         var now = Environment.TickCount64;
 
-        // ---- 静默模式：检测到输入后,等输入停了(600ms)才补灭屏 ----
-        // 这样不会「亮-灭-亮-灭」频闪;代价是手放在鼠标上时屏幕是亮的。
-        if (_mode == Mode.Normal)
-        {
-            var curTick = unchecked((uint)Environment.TickCount);
-            var input = Native.LastInputTick();
-            var idleMs = curTick - input;
-            var sinceOff = now - _lastOff;
+        // 静默关屏：检测到输入后，等输入停了(600ms)才补灭屏，避免「亮-灭-亮-灭」频闪
+        var curTick = unchecked((uint)Environment.TickCount);
+        var input = Native.LastInputTick();
+        var idleMs = curTick - input;
+        var sinceOff = now - _lastOff;
 
-            if (idleMs >= (uint)IdleBeforeOffMs && sinceOff >= MinGapMs)
-            {
-                Native.ScreenOff();
-                _lastOff = Environment.TickCount64;
-                _sent++;
-                if (_sent <= 5 || _sent % 60 == 0)
-                    Log($"补灭屏 第 {_sent} 次（空闲 {idleMs}ms）");
-            }
-        }
-        // ---- 锁鼠标模式：物理鼠标已被吞掉，应由程序自己维持黑色 ----
-        // 关键经验（2026-11-26 实测）：面板收到一次关屏后不会立刻「稳定黑」，
-        // 它要 ~1.5 秒才真正进入低功耗。这段时间里如果再发一次关屏，
-        // 面板会被重新上电一次 → 就是肉眼看到的「一直闪」。
-        // 所以这里必须给足静默期，而不是 0.8 秒一发。
-        else
+        if (idleMs >= (uint)IdleBeforeOffMs && sinceOff >= MinGapMs)
         {
-            if (now - _lastOff >= _lockMouseGapMs)
-            {
-                Native.ScreenOff();
-                _lastOff = Environment.TickCount64;
-                _sent++;
-                // 从第 2 次起逐步拉长间隔：1.5s → 3s → 6s → 10s 封顶。
-                // 面板要是被别的程序反复点亮，10 秒一次也足够把它压回去，且不会再闪。
-                _lockMouseGapMs = Math.Min(_lockMouseGapMs * 2, 10000);
-                Log($"锁鼠标补灭屏 第 {_sent} 次（下次间隔 {_lockMouseGapMs}ms）");
-            }
+            Native.ScreenOff();
+            _lastOff = Environment.TickCount64;
+            _sent++;
+            if (_sent <= 5 || _sent % 60 == 0)
+                Log($"补灭屏 第 {_sent} 次（空闲 {idleMs}ms）");
         }
 
         if (now - _lastMuteCheck >= 5000)
@@ -261,9 +221,6 @@ internal sealed class TrayContext : ApplicationContext
         }
     }
 
-    /// <summary>锁鼠标模式当前的重试间隔（毫秒）。会被逐步拉长到 10 秒。</summary>
-    private long _lockMouseGapMs = 1500;
-
     /// <summary>停止操作多久之后才补灭屏（毫秒）。0.6 秒后补，几乎感觉不到延迟。</summary>
     private const int IdleBeforeOffMs = 600;
 
@@ -275,11 +232,10 @@ internal sealed class TrayContext : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add("打开界面", null, (_, _) => ShowWindow());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("① 静默模式（Alt+1）", null, (_, _) => Start(Mode.Normal, "托盘"));
-        menu.Items.Add("② 全锁定模式（Alt+2，按 Win 解开）", null, (_, _) => Start(Mode.LockMouse, "托盘"));
-        menu.Items.Add("③ 恢复屏幕", null, (_, _) => RestoreAll("托盘"));
+        menu.Items.Add("关屏（Alt+3）", null, (_, _) => Start(Mode.On, "托盘"));
+        menu.Items.Add("解锁（Alt+2）", null, (_, _) => RestoreAll("托盘"));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("退出（Alt+3）", null, (_, _) => ExitAll("托盘"));
+        menu.Items.Add("退出", null, (_, _) => ExitAll("托盘"));
         return menu;
     }
 
@@ -287,8 +243,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         var state = _mode switch
         {
-            Mode.Normal => "静默中",
-            Mode.LockMouse => "全锁定中（Win 解除）",
+            Mode.On => "关屏中",
             _ => "未启用"
         };
 
@@ -306,8 +261,7 @@ internal sealed class TrayContext : ApplicationContext
 
     private static string ModeName(Mode mode) => mode switch
     {
-        Mode.Normal => "静默版",
-        Mode.LockMouse => "锁鼠标版",
+        Mode.On => "关屏",
         _ => "未启用"
     };
 
@@ -399,7 +353,6 @@ internal sealed class TrayContext : ApplicationContext
             _disposed = true;
             try { _timer?.Stop(); } catch { }
             try { _hotkeys?.Dispose(); } catch { }
-            try { _inputLock?.Dispose(); } catch { }
             try { AudioMute.SetMute(false); } catch { }
             try { Native.ScreenOn(); } catch { }
             try { if (_form != null && !_form.IsDisposed) _form.Dispose(); } catch { }

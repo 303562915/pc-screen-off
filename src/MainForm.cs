@@ -10,7 +10,7 @@ namespace ScreenOff;
 /// 极简主界面：
 ///   - 顶部一个大状态标签
 ///   - 中间一个主按钮（未启用=关屏 / 运行中=恢复）
-///   - 底下一排小 segmented 切换（关屏 / 锁鼠标 / 恢复 / 日志）
+///   - 底下一排小 segmented 切换（关屏 / 恢复 / 静音）
 /// 不放说明文字，热键只做小字角标。
 /// </summary>
 internal sealed class MainForm : Form
@@ -29,7 +29,6 @@ internal sealed class MainForm : Form
     private Label _meta;
     private PillButton _primary;
     private PillButton _segNormal;
-    private PillButton _segLock;
     private PillButton _segRestore;
     private PillButton _segMute;
     private LinkLabel _logLink;
@@ -99,10 +98,9 @@ internal sealed class MainForm : Form
         var w = 71;
         var gap = 5;
 
-        _segNormal = MakeSeg("关屏", y, 20, w, () => _owner.StartNormal("界面"));
-        _segLock = MakeSeg("全锁定", y, 20 + (w + gap), w, () => _owner.StartLockMouse("界面"));
-        _segRestore = MakeSeg("恢复", y, 20 + (w + gap) * 2, w, () => _owner.RestoreAll("界面"));
-        _segMute = MakeSeg("静音", y, 20 + (w + gap) * 3, w, ToggleMute);
+        _segNormal = MakeSeg("关屏", y, 20, w, () => _owner.StartOff("界面"));
+        _segRestore = MakeSeg("恢复", y, 20 + (w + gap), w, () => _owner.RestoreAll("界面"));
+        _segMute = MakeSeg("静音", y, 20 + (w + gap) * 2, w, ToggleMute);
 
         _logLink = new LinkLabel
         {
@@ -119,8 +117,7 @@ internal sealed class MainForm : Form
 
         var tips = new ToolTip { AutoPopDelay = 12000, InitialDelay = 400, ReshowDelay = 200 };
         tips.SetToolTip(_primary, "关屏并静音。碰鼠标或键盘屏幕会亮一下，停手 0.6 秒重新变黑（不会闪）。");
-        tips.SetToolTip(_segNormal, "静默：不拦输入。动鼠标屏幕会跟着亮，停手才黑。");
-        tips.SetToolTip(_segLock, "全锁定：键盘和鼠标全部锁死，任何按键点击都收不到。按 Win 键解开。");
+        tips.SetToolTip(_segNormal, "关屏：不拦鼠标键盘。动鼠标屏幕会跟着亮，停手才黑。");
         tips.SetToolTip(_segRestore, "停止关屏、取消静音、点亮屏幕。");
         tips.SetToolTip(_segMute, "关屏时是否同时静音（记住选择）。");
     }
@@ -146,7 +143,7 @@ internal sealed class MainForm : Form
     {
         var s = _owner.Snapshot();
         if (s.Running) _owner.RestoreAll("界面");
-        else _owner.StartNormal("界面");
+        else _owner.StartOff("界面");
     }
 
     private void ToggleMute()
@@ -167,7 +164,7 @@ internal sealed class MainForm : Form
         _primary.TextColor = s.Running ? Color.FromArgb(36, 12, 8) : Color.FromArgb(10, 30, 26);
         _primary.Invalidate();
 
-        _meta.Text = "Alt+1 静默　Alt+2 全锁　Win 解锁　Alt+3 退出";
+        _meta.Text = "Alt+3 关屏　Alt+2 解锁";
         _meta.ForeColor = SubTextColor;
 
         _segMute.Text = _owner.MuteOnLock ? "静音 开" : "静音 关";

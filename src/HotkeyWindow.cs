@@ -3,12 +3,11 @@ using System.Windows.Forms;
 
 namespace ScreenOff;
 
-/// <summary>承载全局热键的隐藏窗口：Alt+1 静默 / Alt+2 全锁定 / Alt+3 退出。</summary>
+/// <summary>承载全局热键的隐藏窗口：Alt+3 关屏 / Alt+2 解锁。</summary>
 internal sealed class HotkeyWindow : NativeWindow, IDisposable
 {
-    public const int HkNormal = 2;
-    public const int HkLockMouse = 3;
-    public const int HkExit = 4;
+    public const int HkOff = 1;     // Alt+3 关屏
+    public const int HkRestore = 2; // Alt+2 解锁
 
     private readonly TrayContext _context;
     private bool _registered;
@@ -26,9 +25,8 @@ internal sealed class HotkeyWindow : NativeWindow, IDisposable
     {
         var mods = Native.MOD_ALT | Native.MOD_NOREPEAT;
         _registered =
-            Native.RegisterHotKey(Handle, HkNormal, mods, 0x31) &     // Alt+1
-            Native.RegisterHotKey(Handle, HkLockMouse, mods, 0x32) &  // Alt+2
-            Native.RegisterHotKey(Handle, HkExit, mods, 0x33);        // Alt+3
+            Native.RegisterHotKey(Handle, HkRestore, mods, 0x32) &  // Alt+2 解锁
+            Native.RegisterHotKey(Handle, HkOff, mods, 0x33);       // Alt+3 关屏
     }
 
     protected override void WndProc(ref Message m)
@@ -46,9 +44,8 @@ internal sealed class HotkeyWindow : NativeWindow, IDisposable
     {
         if (Handle != IntPtr.Zero)
         {
-            Native.UnregisterHotKey(Handle, HkNormal);
-            Native.UnregisterHotKey(Handle, HkLockMouse);
-            Native.UnregisterHotKey(Handle, HkExit);
+            Native.UnregisterHotKey(Handle, HkOff);
+            Native.UnregisterHotKey(Handle, HkRestore);
             DestroyHandle();
         }
     }
